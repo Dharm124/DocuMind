@@ -21,8 +21,6 @@ docs = loader.load()
 
 print("Total Pages : ",len(docs))
 
-for doc in docs:
-    print(doc.page_content)
 
 # Splitting
 
@@ -38,9 +36,6 @@ chunks = splitter.split_documents(docs)
 
 print("Total Chunks:", len(chunks))
 
-for chunk in chunks:
-    print(chunk.page_content)
-    print(chunk.metadata)
 
 # Embedding & Vecor store
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -59,7 +54,6 @@ vector_store = FAISS.load_local("faiss_index",embedding,allow_dangerous_deserial
 
 query = "What is the support payment cap?"
 results = vector_store.similarity_search(query, k=4)
-print("----------------------------------------------------")
 
 for i, doc in enumerate(results):
     print(f"\n--- Chunk {i+1} ---")
@@ -67,13 +61,7 @@ for i, doc in enumerate(results):
     print(doc.metadata)
 
 
-
-
-
-
-
-
-# testing local model
+# Let's check it
 
 llm = ChatOpenAI(
     model=os.getenv("FREELLM_MODEL"),
@@ -81,3 +69,23 @@ llm = ChatOpenAI(
     base_url=os.getenv("FREELLM_BASE_URL"),
     temperature=0
 )
+
+from langchain_core.prompts import PromptTemplate
+
+prompt = PromptTemplate(template="""
+    Answer only from the context below.
+    If the answer is not in the context, say "I don't know".
+    {context}
+
+    Question: {Questions}
+    """,
+    input_variables=["context", "Questions"]
+)
+
+question = "What is the document about?"
+context = "\n\n".join(doc.page_content for doc in results)
+
+chain = prompt | llm
+response = chain.invoke({"context": context, "Questions": question})
+print("----------------ANSWER-----------------")
+print(response.content)
