@@ -1,6 +1,5 @@
 import os
 import sys
-from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
 
@@ -8,8 +7,19 @@ load_dotenv()
 
 sys.stdout.reconfigure(encoding="utf-8")
 
+import pathlib as Path
+
+data_dir = Path(os.getenv("DATA_DIR"))   
+vector_dir = Path(os.getenv("VECTOR_STORE_DIR"))  
+chunk_size = int(os.getenv("CHUNK_SIZE")) 
+embedding_model = os.getenv("EMBEDDING_MODEL")        
+
+apikey = os.getenv("API_KEY")
+baseurl = os.getenv("BASE_URL")
+model = os.getenv("MODEL", "auto:fast")
+
 import logging 
-logging.basicConfig(Level=logging.INFO , format="%(levelname)s: %(message)s")
+logging.basicConfig(level=logging.INFO , format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 # i don't know why we use this logging untill i don't aware about it , and now i know it
 
@@ -18,26 +28,14 @@ logger = logging.getLogger(__name__)
 
 # LLM Evaluation 
 
-
-load_dotenv()
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(levelname)s: %(message)s"
-)
-logger = logging.getLogger(__name__)
-
 def llm_connections():
-    apikey = os.getenv("FREELLM_API_KEY")
-    baseurl = os.getenv("FREELLM_BASE_URL")
-    model = os.getenv("FREELLM_MODEL", "auto:fast")
 
     if not apikey:
-        logger.error("FREELLM_API_KEY is not set")
+        logger.error("API_KEY is not set")
         return None
 
     if not baseurl:
-        logger.error("FREELLM_BASE_URL is not set")
+        logger.error("BASE_URL is not set")
         return None
 
     try:
@@ -57,10 +55,114 @@ def llm_connections():
         return None
 
 
-data_dir = Path(os.getenv("DATA_DIR", "Data"))   # Uses "Data" from .env, or default "Data"
-vector_dir = Path(os.getenv("VECTOR_STORE_DIR", "faiss_index"))  # Uses "faiss_index" from .env
-chunk_size = int(os.getenv("CHUNK_SIZE", "1000"))  # Uses 1000 from .env
-embedding_model = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")  # Uses model from .env      
+
+def rag_pipeline():
+    """Test the full RAG pipeline: load → split → embed → retrieve → generate."""
+    try:
+        from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        from langchain_huggingface import HuggingFaceEmbeddings
+        from langchain_community.vectorstores import FAISS
+
+        # --------------------------------------------
+        logger.info("Phase 1 : Loding Documents")
+        if not data_dir.exists():
+            logger.warning("Data Directory not found")
+            logger.info("Skipping RAG test...")
+            return 
+
+        loader = DirectoryLoader(
+            path=(data_dir),
+            glob="*.pdf",
+            loader_cls=PyPDFLoader,
+            show_progress=False
+        )
+
+        docs = loader.load()
+        logger.info(f"Loaded {len(docs)} Documnets")
+
+        if not docs:
+            logger.warning("No PDF's Found")
+            return
+        # --------------------------------------------
+        logger.info("Phase 2: Splitting text")
+
+        chunk_size = int((os.getenv("CHUNK_SIZE","1000")))
+        chunk_overlap = int(os.getenv("CHUNK_OVERLAP","100"))
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap
+        )
+
+        chunks = splitter.split_documents(docs)
+        logger.info(f"Split into {len(chunks)} chunks")
+
+        # --------------------------------------------
+        logger.info("Phase 3 : Embedding & Vector Store Creation")
+
+        emb_model = os.getenv("EMBEDDING_MODEL")
+        embedding = HuggingFaceEmbeddings(
+            model_name=emb_model,
+            model_kwargs={'device':'cpu'}
+        )
+
+        vector_store = FAISS.from_documents(chunks, embedding)
+        vector_store.save_local(str(vector_dir))
+        logger.info(f"Vector store saved to {vector_dir}")
+
+        # Reload and testing
+        vector_store = FAISS.load_local(str(vector_dir), embedding, allow_dangerous_deserialization=True)
+        logger.info("Vector store reloaded successfully")
+
+        # --------------------------------------------
+        logger.info("Phase 4: Testing retrieval + generation")
+        from langchain_core.prompts import PromptTemplate
+
+        llm = ChatOpenAI(
+                    model=model,
+                    api_key=apikey,
+                    base_url=baseurl,
+                    temperature=0
+                )
+
+        prompt = PromptTemplate(
+            template="""
+            Answer only from the context below.
+            If the answer is not in the context, say "I don't know".
+            {context}
+
+            Question : {question}
+            """,
+            input_variables=['context','question']
+        )
+
+        rag_chain = prompt | llm
+
+        # testing
+        question = "What is the document about , make summary of it?"
+        results = vector_store.similarity_search(question, k=3)
+
+        if not results:
+            logger.warning("No Results Found for the question")
+            return
+
+        context = "\n\n".join(doc.page_content for doc in results)
+        responce = rag_chain.invoke({'context':context,'question':question})
+
+        print("\n" + "=" * 50)
+        logger.info(f"Query : {question}")
+        logger.info(f"Answer : {responce.content}")
+        logger.info(f"Sources : {len(results)} chunks retrieved")
+        print("\n" + "=" * 50)
+
+
+    except ImportError as e:
+        logger.error(f"Missing dependency: {e}")
+        logger.info("  Install required packages: pip install langchain langchain-community langchain-openai langchain-huggingface")
+    except Exception as exc:
+        logger.error("RAG pipeline failed: %s", exc)
+        return None
 
     
 
@@ -69,31 +171,7 @@ embedding_model = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")  # Uses model
 
 
 
-# loader = DirectoryLoader(
-#     path=r"D:\ML\GenAI\Dharm\Small Projects🛠️🛠️🔧\DocuRAG📃\Data",
-#     glob="*.pdf",
-#     loader_cls=PyPDFLoader,
-#     show_progress=True
-# )
 
-# docs = loader.load()
-
-# print("Total Pages : ",len(docs))
-
-
-# # Splitting
-
-# from langchain_text_splitters import RecursiveCharacterTextSplitter
-# from langchain_experimental.text_splitter import SemanticChunker
-
-# splitter = RecursiveCharacterTextSplitter(
-#     chunk_size=1000,
-#     chunk_overlap=100
-# )
-
-# chunks = splitter.split_documents(docs)
-
-# print("Total Chunks:", len(chunks))
 
 
 # # Embedding & Vecor store
