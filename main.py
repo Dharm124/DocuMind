@@ -1,26 +1,49 @@
 import os
 import sys
+import logging
+import warnings
+from pathlib import Path
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
 
 load_dotenv()
 
 sys.stdout.reconfigure(encoding="utf-8")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-import pathlib as Path
-
-data_dir = Path(os.getenv("DATA_DIR"))   
-vector_dir = Path(os.getenv("VECTOR_STORE_DIR"))  
-chunk_size = int(os.getenv("CHUNK_SIZE")) 
+data_dir = Path(os.getenv("DATA_DIR", "Data"))
+vector_dir = Path(os.getenv("VECTOR_STORE_DIR", "faiss_index"))
+chunk_size = int(os.getenv("CHUNK_SIZE", "1000"))
 embedding_model = os.getenv("EMBEDDING_MODEL")        
 
 apikey = os.getenv("API_KEY")
 baseurl = os.getenv("BASE_URL")
 model = os.getenv("MODEL", "auto:fast")
 
-import logging 
-logging.basicConfig(level=logging.INFO , format="%(levelname)s: %(message)s")
+logging.basicConfig(
+    level=logging.WARNING,
+    format="%(levelname)s: %(message)s"
+)
+
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+for noisy_logger in (
+    "httpx",
+    "httpcore",
+    "huggingface_hub",
+    "sentence_transformers",
+    "transformers",
+    "urllib3",
+):
+    logging.getLogger(noisy_logger).setLevel(logging.WARNING)
+
+warnings.filterwarnings(
+    "ignore",
+    category=DeprecationWarning,
+    message=r".*langchain-community.*",
+)
 # i don't know why we use this logging untill i don't aware about it , and now i know it
 
 # Untill this , i only wrote direct codes but now i am shift to block of codes 
@@ -165,64 +188,20 @@ def rag_pipeline():
         return None
 
     
+def main():
+
+    print("RAG PIPELINE TESTER")
+
+    print("Testin LLM Connections...")
+    llm = llm_connections()
+    print()
+
+    print("Testin RAG Pipeline...")
+    rag_pipeline()
+    print()
 
 
+    print("All Tests Completed.")
 
-
-
-
-
-
-
-# # Embedding & Vecor store
-# from langchain_huggingface import HuggingFaceEmbeddings
-# from langchain_community.vectorstores import FAISS
-
-# embedding =  HuggingFaceEmbeddings(
-#     model_name="sentence-transformers/all-MiniLM-L6-v2",
-#     model_kwargs={"device": "cpu"}
-# )
-
-# vector_store =FAISS.from_documents(chunks,embedding)
-# vector_store.save_local("faiss_index")
-
-
-# vector_store = FAISS.load_local("faiss_index",embedding,allow_dangerous_deserialization=True)
-
-# query = "What is the support payment cap?"
-# results = vector_store.similarity_search(query, k=4)
-
-# for i, doc in enumerate(results):
-#     print(f"\n--- Chunk {i+1} ---")
-#     print(doc.page_content)
-#     print(doc.metadata)
-
-
-# # Let's check it
-
-# llm = ChatOpenAI(
-#     model=os.getenv("FREELLM_MODEL"),
-#     api_key=os.getenv("FREELLM_API_KEY"),
-#     base_url=os.getenv("FREELLM_BASE_URL"),
-#     temperature=0
-# )
-
-# from langchain_core.prompts import PromptTemplate
-
-# prompt = PromptTemplate(template="""
-#     Answer only from the context below.
-#     If the answer is not in the context, say "I don't know".
-#     {context}
-
-#     Question: {Questions}
-#     """,
-#     input_variables=["context", "Questions"]
-# )
-
-# question = "What is the document about?"
-# context = "\n\n".join(doc.page_content for doc in results)
-
-# chain = prompt | llm
-# response = chain.invoke({"context": context, "Questions": question})
-# print("----------------ANSWER-----------------")
-# print(response.content)
+if __name__ == "__main__":
+    main()
