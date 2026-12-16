@@ -70,7 +70,7 @@ def llm_connections():
         )
 
         response = llm.invoke("Hello Buddy")
-        logger.info("LLM connection successful")
+        logger.info("LLM connection successfull")
         return llm
 
     except Exception as exc:
@@ -163,14 +163,24 @@ def rag_pipeline():
         rag_chain = prompt | llm
 
         # testing
-        question = "What is the document about , make summary of it?"
-        results = vector_store.similarity_search(question, k=3)
+        question = "q1 : For a loss event on October 10, 2026, what is the reporting deadline, what must the report include, and what exception may apply?" \
+        "q2 : As of November 15, 2026, when are annual fees due, and what are the late fees for Small, Medium, and Large members?" \
+        "q3 : What is this standard for, and what model or simulation quality concepts does it define?" \
+        "q4 : Which gas-mixture reference materials does this document certify, and what certified values and uncertainties does it report? Cite the relevant pages or tables."
+        
+        results = vector_store.similarity_search(question, k=4)
 
         if not results:
             logger.warning("No Results Found for the question")
             return
 
-        context = "\n\n".join(doc.page_content for doc in results)
+        # context = "\n\n".join(doc.page_content for doc in results)
+        context = "\n\n".join(
+            f"Source: {Path(doc.metadata.get('source', 'unknown')).name}\n"
+            f"Page: {doc.metadata.get('page', 'unknown')}\n"
+            f"{doc.page_content}"
+            for doc in results
+        )
         responce = rag_chain.invoke({'context':context,'question':question})
 
         print("\n" + "=" * 50)
@@ -192,11 +202,11 @@ def main():
 
     print("RAG PIPELINE TESTER")
 
-    print("Testin LLM Connections...")
+    print("Testing LLM Connections...")
     llm = llm_connections()
     print()
 
-    print("Testin RAG Pipeline...")
+    print("Testing RAG Pipeline...")
     rag_pipeline()
     print()
 
