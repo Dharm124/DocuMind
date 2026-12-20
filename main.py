@@ -1,219 +1,132 @@
 import os
-import sys
-import logging
-import warnings
+import re
 from pathlib import Path
-from langchain_openai import ChatOpenAI
+
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
+from langchain_core.documents import Document
+
+from vector_index import load_or_update_index
 
 load_dotenv()
 
-sys.stdout.reconfigure(encoding="utf-8")
-os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-data_dir = Path(os.getenv("DATA_DIR", "Data"))
-vector_dir = Path(os.getenv("VECTOR_STORE_DIR", "faiss_index"))
-chunk_size = int(os.getenv("CHUNK_SIZE", "1000"))
-embedding_model = os.getenv("EMBEDDING_MODEL")        
+def _chunk_key(document: Document) -> tuple[str, int, str]:
+    return (
+        document.metadata.get("source", ""),
+        document.metadata.get("page_number", 0),
+        document.page_content,
+    )
 
-apikey = os.getenv("API_KEY")
-baseurl = os.getenv("BASE_URL")
-model = os.getenv("MODEL", "auto:fast")
 
-logging.basicConfig(
-    level=logging.WARNING,
-    format="%(levelname)s: %(message)s"
-)
+def reciprocal_rank_fusion(
+    dense_results: list[Document],
+    keyword_results: list[Document],
+    top_k: int = 4,
+    rrf_constant: int = 60,
+) -> list[Document]:
+    """Combine two ranked document lists, giving high ranks more weight."""
+    scores: dict[tuple[str, int, str], float] = {}
+    documents: dict[tuple[str, int, str], Document] = {}
 
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
+    for ranked_results in (dense_results, keyword_results):
+        for rank, document in enumerate(ranked_results, start=1):
+            key = _chunk_key(document)
+            scores[key] = scores.get(key, 0.0) + 1 / (rrf_constant + rank)
+            documents[key] = document
 
-for noisy_logger in (
-    "httpx",
-    "httpcore",
-    "huggingface_hub",
-    "sentence_transformers",
-    "transformers",
-    "urllib3",
-):
-    logging.getLogger(noisy_logger).setLevel(logging.WARNING)
+    ranked_keys = sorted(scores, key=scores.get, reverse=True)
+    return [documents[key] for key in ranked_keys[:top_k]]
 
-warnings.filterwarnings(
-    "ignore",
-    category=DeprecationWarning,
-    message=r".*langchain-community.*",
-)
-# i don't know why we use this logging untill i don't aware about it , and now i know it
 
-# Untill this , i only wrote direct codes but now i am shift to block of codes 
-# if i will make functions for particular process or tasks so it would be easy to use and debug ...
+def hybrid_search(question, chunks, vector_store, bm25, top_k=4, candidate_count=10):
+    """Retrieve with FAISS and BM25, then combine their rankings with RRF."""
+    dense_results = vector_store.similarity_search(question, k=candidate_count)
 
-# LLM Evaluation 
+    query_tokens = re.findall(r"\w+", question.casefold())
+    # here we tokenize the question
 
-def llm_connections():
+    keyword_scores = bm25.get_scores(query_tokens)
+    keyword_indices = sorted(
+        range(len(chunks)),
+        key=lambda index: keyword_scores[index],
+        reverse=True,
+    )[:candidate_count]
+    # BM25 works on TFIDF :
 
-    if not apikey:
-        logger.error("API_KEY is not set")
-        return None
+    keyword_results = [chunks[index] for index in keyword_indices]
 
-    if not baseurl:
-        logger.error("BASE_URL is not set")
-        return None
+    return reciprocal_rank_fusion(dense_results, keyword_results, top_k=top_k)
 
-    try:
-        llm = ChatOpenAI(
-            model=model,
-            api_key=apikey,
-            base_url=baseurl,
-            temperature=0
+
+def answer_question(question: str) -> str:
+    """Reuse the saved FAISS index and answer a question with hybrid retrieval."""
+    from langchain_core.prompts import PromptTemplate
+    from langchain_huggingface import HuggingFaceEmbeddings
+    from rank_bm25 import BM25Okapi
+
+    data_dir = Path(os.getenv("DATA_DIR", "Data"))
+    vector_dir = Path(os.getenv("VECTOR_STORE_DIR", "faiss_index"))
+    embedding_model = os.getenv("EMBEDDING_MODEL")
+    embeddings = HuggingFaceEmbeddings(
+        model_name=embedding_model,
+        model_kwargs={"device": "cpu"},
+    )
+    vector_store, chunks, update = load_or_update_index(
+        data_dir,
+        vector_dir,
+        embeddings,
+        embedding_model=embedding_model,
+        chunk_size=int(os.getenv("CHUNK_SIZE", "1000")),
+        chunk_overlap=int(os.getenv("CHUNK_OVERLAP", "100")),
+    )
+    if update.reused_existing_index:
+        print("Using the existing FAISS index; existing documents were not re-embedded.")
+    if update.added or update.updated or update.removed:
+        print(
+            "Index updated: "
+            f"{update.added} added, {update.updated} updated, "
+            f"{update.removed} removed, {update.unchanged} unchanged."
         )
+    if not chunks:
+        return "No PDF chunks are available. Add a readable PDF to the data folder."
 
-        response = llm.invoke("Hello Buddy")
-        logger.info("LLM connection successfull")
-        return llm
+    tokenized_chunks = [
+        re.findall(r"\w+", chunk.page_content.casefold())
+        for chunk in chunks
+    ]
+    bm25 = BM25Okapi(tokenized_chunks)
+    matches = hybrid_search(question, chunks, vector_store, bm25)
+    if not matches:
+        return "I don't know."
 
-    except Exception as exc:
-        logger.error("LLM connection failed: %s", exc)
-        return None
-
-
-
-def rag_pipeline():
-    """Test the full RAG pipeline: load → split → embed → retrieve → generate."""
-    try:
-        from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
-        from langchain_huggingface import HuggingFaceEmbeddings
-        from langchain_community.vectorstores import FAISS
-
-        # --------------------------------------------
-        logger.info("Phase 1 : Loding Documents")
-        if not data_dir.exists():
-            logger.warning("Data Directory not found")
-            logger.info("Skipping RAG test...")
-            return 
-
-        loader = DirectoryLoader(
-            path=(data_dir),
-            glob="*.pdf",
-            loader_cls=PyPDFLoader,
-            show_progress=False
-        )
-
-        docs = loader.load()
-        logger.info(f"Loaded {len(docs)} Documnets")
-
-        if not docs:
-            logger.warning("No PDF's Found")
-            return
-        # --------------------------------------------
-        logger.info("Phase 2: Splitting text")
-
-        chunk_size = int((os.getenv("CHUNK_SIZE","1000")))
-        chunk_overlap = int(os.getenv("CHUNK_OVERLAP","100"))
-
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap
-        )
-
-        chunks = splitter.split_documents(docs)
-        logger.info(f"Split into {len(chunks)} chunks")
-
-        # --------------------------------------------
-        logger.info("Phase 3 : Embedding & Vector Store Creation")
-
-        emb_model = os.getenv("EMBEDDING_MODEL")
-        embedding = HuggingFaceEmbeddings(
-            model_name=emb_model,
-            model_kwargs={'device':'cpu'}
-        )
-
-        vector_store = FAISS.from_documents(chunks, embedding)
-        vector_store.save_local(str(vector_dir))
-        logger.info(f"Vector store saved to {vector_dir}")
-
-        # Reload and testing
-        vector_store = FAISS.load_local(str(vector_dir), embedding, allow_dangerous_deserialization=True)
-        logger.info("Vector store reloaded successfully")
-
-        # --------------------------------------------
-        logger.info("Phase 4: Testing retrieval + generation")
-        from langchain_core.prompts import PromptTemplate
-
-        llm = ChatOpenAI(
-                    model=model,
-                    api_key=apikey,
-                    base_url=baseurl,
-                    temperature=0
-                )
-
-        prompt = PromptTemplate(
-            template="""
-            Answer only from the context below.
-            If the answer is not in the context, say "I don't know".
-            {context}
-
-            Question : {question}
-            """,
-            input_variables=['context','question']
-        )
-
-        # testing - process each question separately with RAG
-        questions = ["For a loss event on October 10, 2026, what is the reporting deadline, what must the report include, and what exception may apply? Cite the source and page for each part of your answer."]
-
-        all_answers = []
-        for q in questions:
-            results = vector_store.similarity_search(q, k=4)
-
-            if not results:
-                answer = "I don't know"
-            else:
-                context = "\n\n".join(
-                    f"Source: {Path(doc.metadata.get('source', 'unknown')).name}\n"
-                    f"Page: {doc.metadata.get('page', 'unknown')}\n"
-                    f"{doc.page_content}"
-                    for doc in results
-                )
-                rag_chain_local = prompt | llm
-                response = rag_chain_local.invoke({'context': context, 'question': q})
-                answer = response.content
-
-            all_answers.append(f"Q: {q}\nA: {answer}\n")
-
-        combined_answer = "\n\n".join(all_answers)
-
-        print("\n" + "=" * 50)
-        logger.info(f"Processed {len(questions)} questions")
-        logger.info(f"Generated {len(all_answers)} answers")
-        print("\n" + "=" * 50)
-        print(combined_answer)
-        print("\n" + "=" * 50)
+    context = "\n\n".join(
+        f"Source: {doc.metadata['source']}\n"
+        f"Page: {doc.metadata['page_number']}\n"
+        f"{doc.page_content}"
+        for doc in matches
+    )
+    prompt = PromptTemplate.from_template(
+        "Answer using only the context below. If the answer is not there, say "
+        "\"I don't know.\" Cite the source and page for each part.\n\n"
+        "Context:\n{context}\n\nQuestion: {question}"
+    )
+    llm = ChatOpenAI(
+        model=os.getenv("MODEL", "auto:fast"),
+        api_key=os.getenv("API_KEY"),
+        base_url=os.getenv("BASE_URL"),
+        temperature=0,
+    )
+    response = (prompt | llm).invoke({"context": context, "question": question})
+    return str(response.content)
 
 
-    except ImportError as e:
-        logger.error(f"Missing dependency: {e}")
-        logger.info("  Install required packages: pip install langchain langchain-community langchain-openai langchain-huggingface")
-    except Exception as exc:
-        logger.error("RAG pipeline failed: %s", exc)
-        return None
+def main() -> None:
+    question = input("Enter your question: ").strip()
+    answer = answer_question(question)
+    print("\nAnswer:\n")
+    print(answer)
 
-    
-def main():
-
-    print("RAG PIPELINE TESTER")
-
-    print("Testing LLM Connections...")
-    llm_conn = llm_connections()
-    print()
-
-    print("Testing RAG Pipeline...")
-    rag_pipeline()
-    print()
-
-
-    print("All Tests Completed.")
 
 if __name__ == "__main__":
     main()
