@@ -48,6 +48,20 @@ flowchart TD
 Hybrid retrieval uses FAISS and BM25 together. Cohere reranking is optional
 and disabled by default.
 
+## Core files and folders
+
+| File or folder | Purpose |
+|---|---|
+| `web_app.py` | FastAPI entry point: serves the app and handles PDF upload, document listing, index sync, and question requests. |
+| `static/index.html` | Browser interface for uploading PDFs, viewing the local document list, and asking questions. |
+| `ingest.py` | Reads PDF text and splits it into page-aware chunks with source and page metadata. |
+| `vector_index.py` | Builds and updates the persistent FAISS index; hashes PDFs to detect added, changed, unchanged, and removed files. |
+| `main.py` | RAG pipeline: FAISS + BM25 retrieval, RRF, optional Cohere reranking, nearby-chunk expansion, LLM answer generation, and citation checks. |
+| `requirements.txt` | Python packages needed to install and run the app. |
+| `.env.example` | Safe configuration template. Copy it to `.env` and add your own model settings and API key. |
+| `Data/` | Local folder for PDFs. It is not included in GitHub; each user adds their own documents. |
+| `faiss_index/` | Locally generated FAISS index and manifest. It is not included in GitHub. |
+
 ## Important privacy and project scope
 
 This is a **single-user local application**, not a public multi-user service.
