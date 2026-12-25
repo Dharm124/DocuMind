@@ -18,6 +18,36 @@ with reciprocal rank fusion (RRF), and answers with PDF page citations.
 - Requests source and physical PDF page citations, then checks that cited
   file/page pairs were included in the retrieved context.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    PDF[PDFs: upload or local Data folder] --> EXTRACT[Extract text and physical page numbers]
+    EXTRACT --> CHUNK[Create page-aware chunks]
+    CHUNK --> EMBED[Create embeddings]
+    EMBED --> FAISS[(FAISS vector index)]
+    CHUNK --> BM25[(BM25 keyword index)]
+
+    QUESTION[User question] --> ROUTE{PDF count or list question?}
+    ROUTE -- Yes --> FILES[Read current PDF filenames from Data]
+    FILES --> ANSWER[Return answer in the web UI]
+    ROUTE -- No --> DENSE[FAISS vector search]
+    ROUTE -- No --> KEYWORD[BM25 keyword search]
+    DENSE --> RRF[Merge results with reciprocal rank fusion]
+    KEYWORD --> RRF
+    RRF --> RERANK{Cohere enabled?}
+    RERANK -- Yes --> COHERE[Optional Cohere reranking]
+    RERANK -- No --> CONTEXT[Keep top results]
+    COHERE --> CONTEXT
+    CONTEXT --> EXPAND[Add nearby chunks; cap context at 12 chunks]
+    EXPAND --> LLM[Generate answer with configured chat model]
+    LLM --> CHECK[Check citation file and page references]
+    CHECK --> ANSWER
+```
+
+Hybrid retrieval uses FAISS and BM25 together. Cohere reranking is optional
+and disabled by default.
+
 ## Important privacy and project scope
 
 This is a **single-user local application**, not a public multi-user service.
